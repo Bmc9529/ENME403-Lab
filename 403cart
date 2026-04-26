@@ -1,6 +1,8 @@
 import numpy as np
 import matplotlib.pyplot as plt
+import matplotlib.widgets as widgets
 import control
+import itertools
 
 np.set_printoptions(precision=2)
 
@@ -69,7 +71,7 @@ R_lqr = np.eye(1)
 Q = np.array([  
     [1,  0,  0,   0,  0,  0], #x1
     [0,  1,  0,   0,  0,  0], #x2
-    [0,  0,  200, 0,  0,  0], #x3
+    [0,  0,  2000, 0,  0,  0], #x3
     [0,  0,  0,   1,  0,  0], #x_dot1
     [0,  0,  0,   0,  1,  0], #x_dot2
     [0,  0,  0,   0,  0,  1]  #x_dot3
@@ -172,13 +174,7 @@ else:
     else:
         print(f"Current T={T:.3f} s satisfies the 10 mm settling requirement.")
 
-# LQR closed-loop response (6 states)
-A_cl = A - B @ K
-
-D_all = np.zeros((6, 1))
-
-sys_cl_all = control.ss(A_cl, B * N, np.eye(6), D_all)
-
+# Simulate all mass corner cases with the same controller and reference.
 t = np.linspace(0, 10, 1000)
 
 # Random pulse reference: 0 until STEP_START_TIME, then new random level every T.
@@ -194,40 +190,114 @@ if np.any(active):
     random_levels = rng.choice(pulse_levels, size=n_periods)
     r_step[active] = random_levels[period_index]
 
-t_cl, y_cl = control.forced_response(sys_cl_all, T=t, U=r_step)
-# Control effort: u(t) = -Kx(t) + N r(t)
-u = (-K @ y_cl + N * r_step).flatten()
+mass_cases = [
+    (M2MIN, M3MIN),
+    (M2MAX, M3MIN),
+    (M2MIN, M3MAX),
+    (M2MAX, M3MAX),
+]
 
-fig, axs = plt.subplots(3, 1, figsize=(11, 10), sharex=True)
+case_results = {}
+for m2_case, m3_case in mass_cases:
+    a_case, b_case = build_state_space(m2_case, m3_case)
+    a_cl_case = a_case - b_case @ K
+    sys_case = control.ss(a_cl_case, b_case * N, np.eye(6), np.zeros((6, 1)))
+    t_cl, y_cl = control.forced_response(sys_case, T=t, U=r_step)
+    u = (-K @ y_cl + N * r_step).flatten()
+    case_results[(m2_case, m3_case)] = (t_cl, y_cl, u)
 
-# Positions x1, x2, x3
-axs[0].plot(t_cl, y_cl[0], linewidth=2, label='x1')
-axs[0].plot(t_cl, y_cl[1], linewidth=2, label='x2')
-axs[0].plot(t_cl, y_cl[2], linewidth=2, label='x3')
-axs[0].plot(t_cl, r_step, color='k', linestyle='--', linewidth=1.5, label='reference r(t)')
-axs[0].set_ylabel('Position [m]')
-axs[0].set_title('Cart Positions vs Step Input')
-axs[0].grid(True, alpha=0.3)
-axs[0].legend()
+pair_options = list(itertools.combinations(mass_cases, 2))
+pair_labels = [
+    f"({a[0]:.2f}, {a[1]:.2f}) vs ({b[0]:.2f}, {b[1]:.2f})"
+    for a, b in pair_options
+]
+selected_pair_label = pair_labels[0]
 
-# Velocities x1_dot, x2_dot, x3_dot
-axs[1].plot(t_cl, y_cl[3], linewidth=2, label='x1_dot')
-axs[1].plot(t_cl, y_cl[4], linewidth=2, label='x2_dot')
-axs[1].plot(t_cl, y_cl[5], linewidth=2, label='x3_dot')
-axs[1].set_ylabel('Velocity [m/s]')
-axs[1].set_title('Cart Velocities vs Step Input')
-axs[1].grid(True, alpha=0.3)
-axs[1].legend()
+fig, axs = plt.subplots(3, 2, figsize=(14, 10), sharex=True)
+plt.subplots_adjust(top=0.82)
 
-# Control effort
-axs[2].plot(t_cl, u, color='tab:red', linewidth=2, label='u(t)')
-axs[2].set_ylabel('Control effort [V]')
-axs[2].set_xlabel('Time [s]')
-axs[2].set_title('Control Effort vs Time')
-axs[2].grid(True, alpha=0.3)
-axs[2].legend()
 
-fig.suptitle('Closed-loop LQR Response')
-plt.tight_layout()
+def draw_pair(pair_label):
+    pair_idx = pair_labels.index(pair_label)
+    left_case, right_case = pair_options[pair_idx]
+
+    for row in range(3):
+        for col in range(2):
+            axs[row, col].cla()
+
+    for col, case in enumerate([left_case, right_case]):
+        t_case, y_case, u_case = case_results[case]
+        m2_case, m3_case = case
+
+        # Positions
+        axs[0, col].plot(t_case, y_case[0], linewidth=1.8, label='x1')
+        axs[0, col].plot(t_case, y_case[1], linewidth=1.8, label='x2')
+        axs[0, col].plot(t_case, y_case[2], linewidth=1.8, label='x3')
+        axs[0, col].plot(t_case, r_step, color='k', linestyle='--', linewidth=1.2, label='ref')
+        axs[0, col].set_title(f'M2={m2_case:.2f} kg, M3={m3_case:.2f} kg')
+        axs[0, col].set_ylabel('Position [m]')
+        axs[0, col].grid(True, alpha=0.3)
+        axs[0, col].legend(loc='lower left', fontsize=8)
+
+        # Velocities
+        axs[1, col].plot(t_case, y_case[3], linewidth=1.8, label='x1_dot')
+        axs[1, col].plot(t_case, y_case[4], linewidth=1.8, label='x2_dot')
+        axs[1, col].plot(t_case, y_case[5], linewidth=1.8, label='x3_dot')
+        axs[1, col].set_ylabel('Velocity [m/s]')
+        axs[1, col].grid(True, alpha=0.3)
+        axs[1, col].legend(loc='lower left', fontsize=8)
+
+        # Control effort
+        axs[2, col].plot(t_case, u_case, color='tab:red', linewidth=1.8, label='u(t)')
+        axs[2, col].set_ylabel('Cmd voltage [V]')
+        axs[2, col].set_xlabel('Time [s]')
+        axs[2, col].grid(True, alpha=0.3)
+        axs[2, col].legend(loc='lower left', fontsize=8)
+
+    fig.suptitle(f'Closed-loop LQR Pair Comparison: {pair_label}')
+
+
+draw_pair(selected_pair_label)
+
+# Top selector: use Dropdown when available, fallback to RadioButtons.
+selector_widget = None
+selector_ax = fig.add_axes([0.2, 0.9, 0.6, 0.06])
+
+if hasattr(widgets, 'Dropdown'):
+    try:
+        selector_widget = widgets.Dropdown(selector_ax, 'Compare', pair_labels, value=selected_pair_label)
+    except TypeError:
+        selector_widget = widgets.Dropdown(
+            selector_ax,
+            label='Compare',
+            options=pair_labels,
+            value=selected_pair_label,
+        )
+
+if selector_widget is not None:
+    def _on_select(selection):
+        if isinstance(selection, str):
+            label = selection
+        else:
+            label = getattr(selection, 'value', selected_pair_label)
+        draw_pair(label)
+        fig.canvas.draw_idle()
+
+    if hasattr(selector_widget, 'on_select'):
+        selector_widget.on_select(_on_select)
+    elif hasattr(selector_widget, 'on_clicked'):
+        selector_widget.on_clicked(_on_select)
+else:
+    selector_ax.remove()
+    selector_ax = fig.add_axes([0.1, 0.86, 0.8, 0.12], facecolor='whitesmoke')
+    selector_widget = widgets.RadioButtons(selector_ax, pair_labels, active=0)
+    selector_ax.set_title('Compare (Dropdown unavailable, using selector)')
+
+    def _on_click(label):
+        draw_pair(label)
+        fig.canvas.draw_idle()
+
+    selector_widget.on_clicked(_on_click)
+
 plt.show()
 
