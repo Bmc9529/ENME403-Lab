@@ -1,0 +1,85 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import control
+
+M_P = 0.215 #[kg] pendulum mass
+M_C = 1.608 #[kg] cart mass
+L = 0.314 #[m] effective peduLum haLf-Length
+I_0 = 7.06 * 10**-3 #kg*m**2]
+R = 0.16 #[ohms]
+r = 0.0184 #[m] 
+K_G = 3.71  
+K_M = 0.0168 #v*s / rad
+C = 0 #N*s/m
+G = 9.81 #m/s**2
+
+# desired_poLes = (s + 3) #change
+
+# k = np.array([[k_1, k_2, k_3, k_4]])
+
+A = np.array([
+    [0, 0,                                                                                          1,                                                                                    0],
+    [0, 0,                                                                                          0,                                                                                    1],
+    [0, (-M_P**2 * L**2 * G) / ((M_C + M_P)*I_0 + M_C*M_P*L**2),          ((I_0 + M_P*L**2)*(C*R*r**2 + K_M**2*K_G**2)) / (((M_C + M_P)*I_0 + M_C*M_P*L**2)*R*r**2),               0],
+    [0, ((M_C + M_P)*M_P*L*G) / ((M_C + M_P)*I_0 + M_C*M_P*L**2),        -(M_P*L*(C*R*r**2 + K_M**2*K_G**2)) / (((M_C + M_P)*I_0 + M_C*M_P*L**2)*R*r**2),                          0]
+])
+
+B = np.array([
+    [0],
+    [0],
+    [-(I_0 + M_P*L**2)*K_M*K_G / (((M_C + M_P)*I_0 + M_C*M_P*L**2)*R*r)],
+    [M_P*L*K_M*K_G / (((M_C + M_P)*I_0 + M_C*M_P*L**2)*R*r)]
+])
+
+C = np.array([[1, 0, 0, 0], [0, 1, 0, 0]])
+
+C_N = np.array([1,0,0,0])
+
+R = np.eye(1)
+
+Q = np.array([[20, 0, 0, 0], [0, 1, 0, 0], [0, 0, 10, 0], [0, 0, 0, 1]])
+
+K, P, poles = control.lqr(A, B, Q, R)
+
+
+print(K)
+
+print()
+print(P)
+print()
+
+print(poles)
+
+# LQR closed-loop response of x (first state)
+A_cl = A - B @ K
+
+C_x = np.array([[1, 0, 0, 0]])
+D_all = np.zeros((4, 1))
+
+# Precompensator for step tracking on x reference in closed-loop
+Nbar = -1.0 / (C_x @ np.linalg.inv(A_cl) @ B)
+
+sys_cl_all = control.ss(A_cl, B * Nbar.item(), np.eye(4), D_all)
+
+t = np.linspace(0, 10, 1000)
+r = 0.1 * np.ones_like(t)
+
+t_cl, y_cl = control.forced_response(sys_cl_all, T=t, U=r)
+
+fig, axs = plt.subplots(2, 2, figsize=(11, 7), sharex=True)
+state_labels = ['x [m]', 'theta [rad]', 'x_dot [m/s]', 'theta_dot [rad/s]']
+
+for i, ax in enumerate(axs.flatten()):
+    ax.plot(t_cl, y_cl[i], linewidth=2)
+    if i == 0:
+        ax.axhline(0.1, color='k', linestyle='--', linewidth=1, label='x reference (0.1)')
+        ax.legend()
+    ax.set_ylabel(state_labels[i])
+    ax.grid(True, alpha=0.3)
+
+axs[1, 0].set_xlabel('Time [s]')
+axs[1, 1].set_xlabel('Time [s]')
+fig.suptitle('Closed-loop LQR Step Response (all states)')
+plt.tight_layout()
+plt.show()
+
