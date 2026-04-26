@@ -33,44 +33,121 @@ B = np.array([
 
 C = np.array([[1, 0, 0, 0], [0, 1, 0, 0]])
 
-C_N = np.array([1,0,0,0])
+R_lqr = np.eye(1)
 
-R = np.eye(1)
+# Search ranges for diagonal Q = diag([q1, q2, q3, q4])
+q1_vals = [50.0, 100.0, 200.0, 400.0, 800.0]
+q2_vals = [20.0, 50.0, 100.0, 200.0, 400.0]
+q3_vals = [0.1, 0.5, 1.0, 5.0, 10.0]
+q4_vals = [0.1, 0.5, 1.0, 5.0, 10.0]
 
-Q = np.array([[20, 0, 0, 0], [0, 1, 0, 0], [0, 0, 10, 0], [0, 0, 0, 1]])
-
-K, P, poles = control.lqr(A, B, Q, R)
-
-
-print(K)
-
-print()
-print(P)
-print()
-
-print(poles)
-
-# LQR closed-loop response of x (first state)
-A_cl = A - B @ K
+# Step-test setup and real-system limits
+t = np.linspace(0, 10, 1000)
+r_step = 0.1 * np.ones_like(t)
+u_max_limit = 10.0      # V
 
 C_x = np.array([[1, 0, 0, 0]])
 D_all = np.zeros((4, 1))
 
-# Precompensator for step tracking on x reference in closed-loop
-Nbar = -1.0 / (C_x @ np.linalg.inv(A_cl) @ B)
+best = None
+tested = 0
+feasible = 0
 
-sys_cl_all = control.ss(A_cl, B * Nbar.item(), np.eye(4), D_all)
+for q1 in q1_vals:
+    for q2 in q2_vals:
+        for q3 in q3_vals:
+            for q4 in q4_vals:
+                Q = np.diag([q1, q2, q3, q4])
+                tested += 1
 
-t = np.linspace(0, 10, 1000)
-r = 0.1 * np.ones_like(t)
+                try:
+                    K, P, poles = control.lqr(A, B, Q, R_lqr)
+                except Exception:
+                    continue
 
-t_cl, y_cl = control.forced_response(sys_cl_all, T=t, U=r)
+                A_cl = A - B @ K
+
+                # Precompensator for x-reference tracking:
+                # Solve [A B; Cx 0] [Nx; Nu] = [0; 1], then N = Nu + K*Nx
+                aug = np.block([
+                    [A, B],
+                    [C_x, np.zeros((1, 1))]
+                ])
+                rhs = np.vstack((np.zeros((4, 1)), np.array([[1.0]])))
+
+                try:
+                    sol = np.linalg.solve(aug, rhs)
+                except np.linalg.LinAlgError:
+                    continue
+
+                N_x = sol[:4]
+                N_u = sol[4:]
+                N = (N_u + K @ N_x).item()
+
+                sys_cl_all = control.ss(A_cl, B * N, np.eye(4), D_all)
+                t_cl, x = control.forced_response(sys_cl_all, T=t, U=r_step)
+
+                # Controller command (volts): u = -Kx + N*r
+                u = (-K @ x + N * r_step).flatten()
+
+                u_peak = np.max(np.abs(u))
+
+                if u_peak > u_max_limit:
+                    continue
+
+                feasible += 1
+
+                x_err = r_step - x[0]
+                # Objective: prioritize x tracking, penalize pendulum motion and control effort.
+                score = (
+                    np.trapz(x_err**2, t_cl)
+                    + 2.0 * np.trapz(x[1]**2, t_cl)
+                    + 0.01 * np.trapz(u**2, t_cl)
+                )
+
+                if best is None or score < best["score"]:
+                    best = {
+                        "Q": Q,
+                        "K": K,
+                        "P": P,
+                        "poles": poles,
+                        "N": N,
+                        "t": t_cl,
+                        "x": x,
+                        "u": u,
+                        "u_peak": u_peak,
+                        "score": score,
+                    }
+
+if best is None:
+    raise RuntimeError(
+        "No feasible Q found under |u| <= 10 V. "
+        "Try expanding the Q search ranges or increasing R_lqr."
+    )
+
+print(f"Tested candidates: {tested}")
+print(f"Feasible candidates: {feasible}")
+print()
+print("Best Q:")
+print(best["Q"])
+print()
+print("Best K:")
+print(best["K"])
+print()
+print("Riccati P:")
+print(best["P"])
+print()
+print("Closed-loop poles:")
+print(best["poles"])
+print()
+print(f"N = {best['N']}")
+print(f"Peak |u| = {best['u_peak']:.3f} V")
 
 fig, axs = plt.subplots(2, 2, figsize=(11, 7), sharex=True)
 state_labels = ['x [m]', 'theta [rad]', 'x_dot [m/s]', 'theta_dot [rad/s]']
 
 for i, ax in enumerate(axs.flatten()):
-    ax.plot(t_cl, y_cl[i], linewidth=2)
+    ax.plot(best["t"], best["x"][i], linewidth=2)
     if i == 0:
         ax.axhline(0.1, color='k', linestyle='--', linewidth=1, label='x reference (0.1)')
         ax.legend()
@@ -79,7 +156,19 @@ for i, ax in enumerate(axs.flatten()):
 
 axs[1, 0].set_xlabel('Time [s]')
 axs[1, 1].set_xlabel('Time [s]')
-fig.suptitle('Closed-loop LQR Step Response (all states)')
+fig.suptitle('Best Feasible LQR Step Response (all states)')
+plt.tight_layout()
+plt.show()
+
+plt.figure(figsize=(10, 4))
+plt.plot(best["t"], best["u"], linewidth=2, label='u(t)')
+plt.axhline(10.0, color='r', linestyle='--', linewidth=1, label='u limit (+/-10 V)')
+plt.axhline(-10.0, color='r', linestyle='--', linewidth=1)
+plt.xlabel('Time [s]')
+plt.ylabel('Control input u [V]')
+plt.title('Best Feasible Controller Command')
+plt.grid(True, alpha=0.3)
+plt.legend()
 plt.tight_layout()
 plt.show()
 
