@@ -16,7 +16,7 @@ SPRING_CONST = 175 #[N/m] spring stiffness
 C1 = 0 #[N*s/m] cart damping
 C2 = C3 = 3.68 #[N*s/m] pendulum damping
 ALPHA = 12.45 # fiddle factor - experimentally derived
-R = 1.4 #[ohms] motor resistance
+R_MOTOR = 1.4 #[ohms] motor resistance
 r = 0.0184 #[m] motor radius
 K_G = 3.71 #gear ratio
 K_M = 0.00176 #v*s / rad motor torque constant
@@ -28,30 +28,43 @@ rMAX = 0.5 #[m] maximum reference position
 
 # Reference pulse settings
 STEP_START_TIME = 0.5  # [s] keep reference at 0 until this time
-T = 1.5                # [s] random pulse period
+T = 2                # [s] random pulse period
 RNG_SEED = 403         # set seed for repeatable random pulses
+SETTLE_BAND = 0.01     # [m] must settle within +/-10 mm
+SETTLE_HORIZON = 12.0  # [s] search window for settling-time sweep
+SETTLE_DT = 0.005      # [s] time resolution for settling-time sweep
 
-M_INV = np.linalg.inv(np.array([[M1, 0, 0],
-                               [0, M2MIN, 0],
-                               [0, 0, M3MIN]]))
+DESIGN_M2 = M2MIN
+DESIGN_M3 = M3MIN
 
-A_tl = np.zeros((3,3))
-A_tr = np.eye(3)
-A_bl = np.array([[-SPRING_CONST/M1, SPRING_CONST/M1, 0], 
-                 [SPRING_CONST/M2MIN, -2 * SPRING_CONST/M2MIN, SPRING_CONST/M2MIN],
-                 [0, SPRING_CONST/M3MIN, -SPRING_CONST/M3MIN]
-                 ])
 
-A_br = np.array([[-(C1+K_M*K_M*K_G*K_G/(R*r*r))/M1, 0, 0], [0, -C2/M2MIN, 0], [0, 0, -C3/M3MIN]]) @ M_INV
+def build_state_space(m2, m3):
+    m_inv = np.linalg.inv(np.array([[M1, 0, 0],
+                                     [0, m2, 0],
+                                     [0, 0, m3]]))
 
-A = np.block([[A_tl, A_tr], [A_bl, A_br]])
+    a_tl = np.zeros((3, 3))
+    a_tr = np.eye(3)
+    a_bl = np.array([[-SPRING_CONST / M1, SPRING_CONST / M1, 0],
+                     [SPRING_CONST / m2, -2 * SPRING_CONST / m2, SPRING_CONST / m2],
+                     [0, SPRING_CONST / m3, -SPRING_CONST / m3]
+                     ])
 
-B = np.array([[0], [0], [0], [ALPHA*K_M*K_G/(R*r*M1)], [0], [0]])
+    a_br = np.array([[-(C1 + K_M * K_M * K_G * K_G / (R_MOTOR * r * r)) / M1, 0, 0],
+                     [0, -C2 / m2, 0],
+                     [0, 0, -C3 / m3]]) @ m_inv
+
+    a = np.block([[a_tl, a_tr], [a_bl, a_br]])
+    b = np.array([[0], [0], [0], [ALPHA * K_M * K_G / (R_MOTOR * r * M1)], [0], [0]])
+
+    return a, b
+
+A, B = build_state_space(DESIGN_M2, DESIGN_M3)
 
 
 C_N = np.array([[0, 0, 1, 0, 0, 0]])
 
-R = np.eye(1)
+R_lqr = np.eye(1)
 
 Q = np.array([  
     [1,  0,  0,   0,  0,  0], #x1
@@ -62,7 +75,7 @@ Q = np.array([
     [0,  0,  0,   0,  0,  1]  #x_dot3
 ])
 
-K, P, poles = control.lqr(A, B, Q, R)
+K, P, poles = control.lqr(A, B, Q, R_lqr)
 
 print(K)
 
@@ -74,6 +87,90 @@ print(poles)
 N = (-np.linalg.inv(C_N @ np.linalg.inv(A - B @ K) @ B)).item()
 print()
 print(f"N = {N}")
+
+
+def settling_time_x3_for_transition(sys_cl, a_cl, b, n_gain, r_from, r_to, t_eval, band):
+    x_ss_from = -np.linalg.solve(a_cl, b * n_gain * r_from).flatten()
+    u_const = np.full_like(t_eval, r_to)
+    t_resp, y_resp = control.forced_response(sys_cl, T=t_eval, U=u_const, X0=x_ss_from)
+
+    err = np.abs(y_resp[2] - r_to)
+    for i in range(len(t_resp)):
+        if np.all(err[i:] <= band):
+            return float(t_resp[i])
+    return np.inf
+
+
+def robust_min_period(K_gain, N_gain):
+    mass_cases = [
+        (M2MIN, M3MIN),
+        (M2MIN, M3MAX),
+        (M2MAX, M3MIN),
+        (M2MAX, M3MAX),
+    ]
+    step_levels = np.array([-rMAX / 2, -rMIN / 2, rMIN / 2, rMAX / 2])
+    t_eval = np.arange(0.0, SETTLE_HORIZON + SETTLE_DT, SETTLE_DT)
+
+    worst_time = -np.inf
+    worst_info = None
+
+    for m2, m3 in mass_cases:
+        a_case, b_case = build_state_space(m2, m3)
+        a_cl_case = a_case - b_case @ K_gain
+
+        # Skip unstable cases for this fixed controller.
+        if np.max(np.real(np.linalg.eigvals(a_cl_case))) >= 0:
+            return np.inf, {
+                "m2": m2,
+                "m3": m3,
+                "r_from": None,
+                "r_to": None,
+                "unstable": True,
+            }
+
+        sys_case = control.ss(a_cl_case, b_case * N_gain, np.eye(6), np.zeros((6, 1)))
+
+        for r_from in step_levels:
+            for r_to in step_levels:
+                if np.isclose(r_from, r_to):
+                    continue
+
+                t_settle = settling_time_x3_for_transition(
+                    sys_case, a_cl_case, b_case, N_gain, r_from, r_to, t_eval, SETTLE_BAND
+                )
+
+                if t_settle > worst_time:
+                    worst_time = t_settle
+                    worst_info = {
+                        "m2": m2,
+                        "m3": m3,
+                        "r_from": r_from,
+                        "r_to": r_to,
+                        "unstable": False,
+                    }
+
+    return worst_time, worst_info
+
+
+t_min_robust, worst_case = robust_min_period(K, N)
+print()
+if np.isinf(t_min_robust):
+    if worst_case and worst_case.get("unstable", False):
+        print("Robust sweep result: unstable closed-loop for at least one mass corner case.")
+        print(f"Unstable case: M2={worst_case['m2']:.2f} kg, M3={worst_case['m3']:.2f} kg")
+    else:
+        print("Robust sweep result: did not settle within the search horizon.")
+else:
+    print(f"Robust minimum period for x3 +/-{SETTLE_BAND*1000:.0f} mm settling: T >= {t_min_robust:.3f} s")
+    print(
+        "Worst case: "
+        f"M2={worst_case['m2']:.2f} kg, M3={worst_case['m3']:.2f} kg, "
+        f"step {worst_case['r_from']:.3f} -> {worst_case['r_to']:.3f} m"
+    )
+    if T < t_min_robust:
+        print(f"Current T={T:.3f} s is too small for the 10 mm settling requirement.")
+    else:
+        print(f"Current T={T:.3f} s satisfies the 10 mm settling requirement.")
 
 # LQR closed-loop response (6 states)
 A_cl = A - B @ K
