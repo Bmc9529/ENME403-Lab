@@ -1,8 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
-import matplotlib.widgets as widgets
 import control
-import itertools
 
 np.set_printoptions(precision=2)
 
@@ -66,29 +64,15 @@ A, B = build_state_space(DESIGN_M2, DESIGN_M3)
 
 C_N = np.array([[0, 0, 1, 0, 0, 0]])
 
-R_lqr = np.eye(1)
+U_MAX = 12.0           # [V]
+DU_MAX = 30.0          # [V/s]
+R_LQR_FIXED = np.array([[1.0]])
 
-Q = np.array([  
-    [1,  0,  0,   0,  0,  0], #x1
-    [0,  1,  0,   0,  0,  0], #x2
-    [0,  0,  2000, 0,  0,  0], #x3
-    [0,  0,  0,   1,  0,  0], #x_dot1
-    [0,  0,  0,   0,  1,  0], #x_dot2
-    [0,  0,  0,   0,  0,  1]  #x_dot3
-])
+integrate = np.trapezoid if hasattr(np, 'trapezoid') else np.trapz
 
-K, P, poles = control.lqr(A, B, Q, R_lqr)
 
-print(K)
-
-print()
-print(P)
-print()
-print(poles)
-
-N = (-np.linalg.inv(C_N @ np.linalg.inv(A - B @ K) @ B)).item()
-print()
-print(f"N = {N}")
+def compute_nbar(a, b, k):
+    return (-np.linalg.inv(C_N @ np.linalg.inv(a - b @ k) @ b)).item()
 
 
 def settling_time_x3_for_transition(sys_cl, a_cl, b, n_gain, r_from, r_to, t_eval, band):
@@ -154,27 +138,67 @@ def robust_min_period(K_gain, N_gain):
     return worst_time, worst_info
 
 
-t_min_robust, worst_case = robust_min_period(K, N)
-print()
-if np.isinf(t_min_robust):
-    if worst_case and worst_case.get("unstable", False):
-        print("Robust sweep result: unstable closed-loop for at least one mass corner case.")
-        print(f"Unstable case: M2={worst_case['m2']:.2f} kg, M3={worst_case['m3']:.2f} kg")
-    else:
-        print("Robust sweep result: did not settle within the search horizon.")
-else:
-    print(f"Robust minimum period for x3 +/-{SETTLE_BAND*1000:.0f} mm settling: T >= {t_min_robust:.3f} s")
-    print(
-        "Worst case: "
-        f"M2={worst_case['m2']:.2f} kg, M3={worst_case['m3']:.2f} kg, "
-        f"step {worst_case['r_from']:.3f} -> {worst_case['r_to']:.3f} m"
-    )
-    if T < t_min_robust:
-        print(f"Current T={T:.3f} s is too small for the 10 mm settling requirement.")
-    else:
-        print(f"Current T={T:.3f} s satisfies the 10 mm settling requirement.")
+def evaluate_candidate(q_diag, t, r_step, mass_cases, slew_valid_mask):
+    q = np.diag(q_diag)
+    r_lqr = R_LQR_FIXED
 
-# Simulate all mass corner cases with the same controller and reference.
+    try:
+        k_gain, p_mat, poles = control.lqr(A, B, q, r_lqr)
+        n_gain = compute_nbar(A, B, k_gain)
+    except Exception:
+        return None
+
+    total_cost = 0.0
+    max_u = 0.0
+    max_du = 0.0
+
+    for m2_case, m3_case in mass_cases:
+        a_case, b_case = build_state_space(m2_case, m3_case)
+        a_cl_case = a_case - b_case @ k_gain
+
+        if np.max(np.real(np.linalg.eigvals(a_cl_case))) >= 0:
+            return None
+
+        sys_case = control.ss(a_cl_case, b_case * n_gain, np.eye(6), np.zeros((6, 1)))
+        t_resp, y_resp = control.forced_response(sys_case, T=t, U=r_step)
+
+        u = (-k_gain @ y_resp + n_gain * r_step).flatten()
+        du = np.gradient(u, t_resp)
+
+        case_max_u = np.max(np.abs(u))
+        if np.any(slew_valid_mask):
+            case_max_du = np.max(np.abs(du[slew_valid_mask]))
+        else:
+            case_max_du = np.max(np.abs(du))
+        max_u = max(max_u, case_max_u)
+        max_du = max(max_du, case_max_du)
+
+        e3 = y_resp[2] - r_step
+        # Primary objective: minimize x3 tracking error only.
+        total_cost += integrate(e3 ** 2, t_resp)
+
+    u_violation = max(0.0, max_u - U_MAX)
+    du_violation = max(0.0, max_du - DU_MAX)
+    feasible = (u_violation <= 0.0) and (du_violation <= 0.0)
+    violation_score = (u_violation / U_MAX) + (du_violation / DU_MAX)
+
+    return {
+        'Q': q,
+        'R': r_lqr,
+        'K': k_gain,
+        'P': p_mat,
+        'poles': poles,
+        'N': n_gain,
+        'cost': total_cost,
+        'max_u': max_u,
+        'max_du': max_du,
+        'u_violation': u_violation,
+        'du_violation': du_violation,
+        'violation_score': violation_score,
+        'feasible': feasible,
+    }
+
+# Simulate with a random pulse reference for optimization and plotting.
 t = np.linspace(0, 10, 1000)
 
 # Random pulse reference: 0 until STEP_START_TIME, then new random level every T.
@@ -197,107 +221,144 @@ mass_cases = [
     (M2MAX, M3MAX),
 ]
 
-case_results = {}
-for m2_case, m3_case in mass_cases:
+q1_vals = [0.1, 0.3, 1.0, 3.0]
+q2_vals = [0.1, 0.3, 1.0, 3.0]
+q3_vals = [300.0, 1000.0, 3000.0, 8000.0, 15000.0]
+q4_vals = [0.01, 0.05, 0.2, 0.8]
+q5_vals = [0.01, 0.05, 0.2, 0.8]
+q6_vals = [0.01, 0.05, 0.2, 0.8]
+
+best_feasible = None
+best_relaxed = None
+tested = 0
+feasible = 0
+
+# Exclude a tiny window around reference jumps from slew evaluation,
+# so du/dt is not dominated by ideal command discontinuities.
+slew_valid_mask = np.ones_like(t, dtype=bool)
+step_jump_idx = np.where(np.diff(r_step) != 0)[0] + 1
+for idx in step_jump_idx:
+    lo = max(0, idx - 1)
+    hi = min(len(slew_valid_mask), idx + 2)
+    slew_valid_mask[lo:hi] = False
+
+for q1 in q1_vals:
+    for q2 in q2_vals:
+        for q3 in q3_vals:
+            for q4 in q4_vals:
+                for q5 in q5_vals:
+                    for q6 in q6_vals:
+                        tested += 1
+                        candidate = evaluate_candidate(
+                            [q1, q2, q3, q4, q5, q6],
+                            t,
+                            r_step,
+                            mass_cases,
+                            slew_valid_mask,
+                        )
+                        if candidate is None:
+                            continue
+
+                        if best_relaxed is None:
+                            best_relaxed = candidate
+                        else:
+                            if candidate['violation_score'] < best_relaxed['violation_score']:
+                                best_relaxed = candidate
+                            elif (
+                                np.isclose(candidate['violation_score'], best_relaxed['violation_score'])
+                                and candidate['cost'] < best_relaxed['cost']
+                            ):
+                                best_relaxed = candidate
+
+                        if candidate['feasible']:
+                            feasible += 1
+                            if best_feasible is None or candidate['cost'] < best_feasible['cost']:
+                                best_feasible = candidate
+
+best = best_feasible if best_feasible is not None else best_relaxed
+
+if best is None:
+    raise RuntimeError('No stabilizing controller candidates found in the search grid.')
+
+K = best['K']
+N = best['N']
+P = best['P']
+poles = best['poles']
+Q = best['Q']
+R_lqr = best['R']
+
+print()
+print(f'Tested candidates: {tested}')
+print(f'Feasible candidates: {feasible}')
+if not best['feasible']:
+    print('Warning: No strictly feasible controller found; using least-violating candidate.')
+    print(f"Constraint exceedance: |u|-U_MAX = {best['u_violation']:.3f} V, |du/dt|-DU_MAX = {best['du_violation']:.3f} V/s")
+print('Best Q =')
+print(Q)
+print('Best R =')
+print(R_lqr)
+print('Best K =')
+print(K)
+print('Riccati P =')
+print(P)
+print('Closed-loop poles =')
+print(poles)
+print(f'N = {N:.4f}')
+print(f'Max |u| across cases = {best["max_u"]:.3f} V')
+print(f'Max |du/dt| across cases = {best["max_du"]:.3f} V/s')
+
+t_min_robust, worst_case = robust_min_period(K, N)
+print()
+if np.isinf(t_min_robust):
+    if worst_case and worst_case.get('unstable', False):
+        print('Settling-time result: unstable for at least one mass corner case.')
+    else:
+        print('Settling-time result: did not settle within the search horizon.')
+else:
+    print(f'Robust settling time (x3 within +/-{SETTLE_BAND*1000:.0f} mm): {t_min_robust:.3f} s')
+    print(
+        'Worst-case transition: '
+        f"M2={worst_case['m2']:.2f} kg, M3={worst_case['m3']:.2f} kg, "
+        f"{worst_case['r_from']:.3f} -> {worst_case['r_to']:.3f} m"
+    )
+
+fig, axs = plt.subplots(3, 4, figsize=(20, 10), sharex=True)
+
+for col, (m2_case, m3_case) in enumerate(mass_cases):
     a_case, b_case = build_state_space(m2_case, m3_case)
     a_cl_case = a_case - b_case @ K
     sys_case = control.ss(a_cl_case, b_case * N, np.eye(6), np.zeros((6, 1)))
-    t_cl, y_cl = control.forced_response(sys_case, T=t, U=r_step)
-    u = (-K @ y_cl + N * r_step).flatten()
-    case_results[(m2_case, m3_case)] = (t_cl, y_cl, u)
+    t_case, y_case = control.forced_response(sys_case, T=t, U=r_step)
+    u_case = (-K @ y_case + N * r_step).flatten()
 
-pair_options = list(itertools.combinations(mass_cases, 2))
-pair_labels = [
-    f"({a[0]:.2f}, {a[1]:.2f}) vs ({b[0]:.2f}, {b[1]:.2f})"
-    for a, b in pair_options
-]
-selected_pair_label = pair_labels[0]
-
-fig, axs = plt.subplots(3, 2, figsize=(14, 10), sharex=True)
-plt.subplots_adjust(top=0.82)
-
-
-def draw_pair(pair_label):
-    pair_idx = pair_labels.index(pair_label)
-    left_case, right_case = pair_options[pair_idx]
-
-    for row in range(3):
-        for col in range(2):
-            axs[row, col].cla()
-
-    for col, case in enumerate([left_case, right_case]):
-        t_case, y_case, u_case = case_results[case]
-        m2_case, m3_case = case
-
-        # Positions
-        axs[0, col].plot(t_case, y_case[0], linewidth=1.8, label='x1')
-        axs[0, col].plot(t_case, y_case[1], linewidth=1.8, label='x2')
-        axs[0, col].plot(t_case, y_case[2], linewidth=1.8, label='x3')
-        axs[0, col].plot(t_case, r_step, color='k', linestyle='--', linewidth=1.2, label='ref')
-        axs[0, col].set_title(f'M2={m2_case:.2f} kg, M3={m3_case:.2f} kg')
+    axs[0, col].plot(t_case, y_case[0], linewidth=1.8, label='x1')
+    axs[0, col].plot(t_case, y_case[1], linewidth=1.8, label='x2')
+    axs[0, col].plot(t_case, y_case[2], linewidth=1.8, label='x3')
+    axs[0, col].plot(t_case, r_step, color='k', linestyle='--', linewidth=1.2, label='ref')
+    axs[0, col].set_title(f'M2={m2_case:.2f} kg, M3={m3_case:.2f} kg')
+    axs[0, col].grid(True, alpha=0.3)
+    if col == 0:
         axs[0, col].set_ylabel('Position [m]')
-        axs[0, col].grid(True, alpha=0.3)
         axs[0, col].legend(loc='lower left', fontsize=8)
 
-        # Velocities
-        axs[1, col].plot(t_case, y_case[3], linewidth=1.8, label='x1_dot')
-        axs[1, col].plot(t_case, y_case[4], linewidth=1.8, label='x2_dot')
-        axs[1, col].plot(t_case, y_case[5], linewidth=1.8, label='x3_dot')
+    axs[1, col].plot(t_case, y_case[3], linewidth=1.8, label='x1_dot')
+    axs[1, col].plot(t_case, y_case[4], linewidth=1.8, label='x2_dot')
+    axs[1, col].plot(t_case, y_case[5], linewidth=1.8, label='x3_dot')
+    axs[1, col].grid(True, alpha=0.3)
+    if col == 0:
         axs[1, col].set_ylabel('Velocity [m/s]')
-        axs[1, col].grid(True, alpha=0.3)
         axs[1, col].legend(loc='lower left', fontsize=8)
 
-        # Control effort
-        axs[2, col].plot(t_case, u_case, color='tab:red', linewidth=1.8, label='u(t)')
+    axs[2, col].plot(t_case, u_case, color='tab:red', linewidth=1.8, label='u(t)')
+    axs[2, col].axhline(U_MAX, color='tab:gray', linestyle='--', linewidth=1.0)
+    axs[2, col].axhline(-U_MAX, color='tab:gray', linestyle='--', linewidth=1.0)
+    axs[2, col].grid(True, alpha=0.3)
+    axs[2, col].set_xlabel('Time [s]')
+    if col == 0:
         axs[2, col].set_ylabel('Cmd voltage [V]')
-        axs[2, col].set_xlabel('Time [s]')
-        axs[2, col].grid(True, alpha=0.3)
         axs[2, col].legend(loc='lower left', fontsize=8)
 
-    fig.suptitle(f'Closed-loop LQR Pair Comparison: {pair_label}')
-
-
-draw_pair(selected_pair_label)
-
-# Top selector: use Dropdown when available, fallback to RadioButtons.
-selector_widget = None
-selector_ax = fig.add_axes([0.2, 0.9, 0.6, 0.06])
-
-if hasattr(widgets, 'Dropdown'):
-    try:
-        selector_widget = widgets.Dropdown(selector_ax, 'Compare', pair_labels, value=selected_pair_label)
-    except TypeError:
-        selector_widget = widgets.Dropdown(
-            selector_ax,
-            label='Compare',
-            options=pair_labels,
-            value=selected_pair_label,
-        )
-
-if selector_widget is not None:
-    def _on_select(selection):
-        if isinstance(selection, str):
-            label = selection
-        else:
-            label = getattr(selection, 'value', selected_pair_label)
-        draw_pair(label)
-        fig.canvas.draw_idle()
-
-    if hasattr(selector_widget, 'on_select'):
-        selector_widget.on_select(_on_select)
-    elif hasattr(selector_widget, 'on_clicked'):
-        selector_widget.on_clicked(_on_select)
-else:
-    selector_ax.remove()
-    selector_ax = fig.add_axes([0.1, 0.86, 0.8, 0.12], facecolor='whitesmoke')
-    selector_widget = widgets.RadioButtons(selector_ax, pair_labels, active=0)
-    selector_ax.set_title('Compare (Dropdown unavailable, using selector)')
-
-    def _on_click(label):
-        draw_pair(label)
-        fig.canvas.draw_idle()
-
-    selector_widget.on_clicked(_on_click)
-
+fig.suptitle('Optimized Closed-loop LQR Response Across Mass Corner Cases')
+plt.tight_layout()
 plt.show()
 
