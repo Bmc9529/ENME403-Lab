@@ -26,6 +26,11 @@ K_M = 0.00176 #v*s / rad motor torque constant
 rMIN = 0.25 #[m] minimum reference position
 rMAX = 0.5 #[m] maximum reference position
 
+# Reference pulse settings
+STEP_START_TIME = 0.5  # [s] keep reference at 0 until this time
+T = 1.5                # [s] random pulse period
+RNG_SEED = 403         # set seed for repeatable random pulses
+
 M_INV = np.linalg.inv(np.array([[M1, 0, 0],
                                [0, M2MIN, 0],
                                [0, 0, M3MIN]]))
@@ -78,7 +83,19 @@ D_all = np.zeros((6, 1))
 sys_cl_all = control.ss(A_cl, B * N, np.eye(6), D_all)
 
 t = np.linspace(0, 10, 1000)
-r_step = 0.1 * np.ones_like(t)
+
+# Random pulse reference: 0 until STEP_START_TIME, then new random level every T.
+# 250 mm and 500 mm commanded pulses correspond to +/-125 mm and +/-250 mm about zero.
+pulse_levels = np.array([-rMAX / 2, -rMIN / 2, rMIN / 2, rMAX / 2])
+r_step = np.zeros_like(t)
+rng = np.random.default_rng(RNG_SEED)
+
+active = t >= STEP_START_TIME
+if np.any(active):
+    period_index = np.floor((t[active] - STEP_START_TIME) / T).astype(int)
+    n_periods = period_index.max() + 1
+    random_levels = rng.choice(pulse_levels, size=n_periods)
+    r_step[active] = random_levels[period_index]
 
 t_cl, y_cl = control.forced_response(sys_cl_all, T=t, U=r_step)
 # Control effort: u(t) = -Kx(t) + N r(t)
@@ -90,7 +107,7 @@ fig, axs = plt.subplots(3, 1, figsize=(11, 10), sharex=True)
 axs[0].plot(t_cl, y_cl[0], linewidth=2, label='x1')
 axs[0].plot(t_cl, y_cl[1], linewidth=2, label='x2')
 axs[0].plot(t_cl, y_cl[2], linewidth=2, label='x3')
-axs[0].axhline(0.1, color='k', linestyle='--', linewidth=1, label='reference (0.1 m)')
+axs[0].plot(t_cl, r_step, color='k', linestyle='--', linewidth=1.5, label='reference r(t)')
 axs[0].set_ylabel('Position [m]')
 axs[0].set_title('Cart Positions vs Step Input')
 axs[0].grid(True, alpha=0.3)
