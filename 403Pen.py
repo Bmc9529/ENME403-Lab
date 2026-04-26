@@ -73,11 +73,14 @@ t = np.linspace(0, 10, 1000)
 r = 0.1 * np.ones_like(t)
 
 t_cl, y_cl = control.forced_response(sys_cl_all, T=t, U=r)
+# Control effort: u(t) = -Kx(t) + N r(t)
+u = (-K @ y_cl + N * r).flatten()
 
-fig, axs = plt.subplots(2, 2, figsize=(11, 7), sharex=True)
+fig, axs = plt.subplots(3, 2, figsize=(12, 9), sharex=True)
 state_labels = ['x [m]', 'theta [rad]', 'x_dot [m/s]', 'theta_dot [rad/s]']
+axes = axs.flatten()
 
-for i, ax in enumerate(axs.flatten()):
+for i, ax in enumerate(axes[:4]):
     ax.plot(t_cl, y_cl[i], linewidth=2)
     if i == 0:
         ax.axhline(0.1, color='k', linestyle='--', linewidth=1, label='x reference (0.1)')
@@ -85,9 +88,19 @@ for i, ax in enumerate(axs.flatten()):
     ax.set_ylabel(state_labels[i])
     ax.grid(True, alpha=0.3)
 
+# Fifth plot: control effort
+axes[4].plot(t_cl, u, color='tab:red', linewidth=2, label='u(t)')
+axes[4].set_ylabel('u [V]')
+axes[4].set_xlabel('Time [s]')
+axes[4].grid(True, alpha=0.3)
+axes[4].legend()
+
+# Hide unused sixth panel
+axes[5].axis('off')
+
 axs[1, 0].set_xlabel('Time [s]')
 axs[1, 1].set_xlabel('Time [s]')
-fig.suptitle('Closed-loop LQR Step Response (all states)')
+fig.suptitle('Closed-loop LQR Step Response (4 states + control effort)')
 plt.tight_layout()
 plt.show()
 
