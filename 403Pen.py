@@ -33,13 +33,22 @@ B = np.array([
 
 C = np.array([[1, 0, 0, 0], [0, 1, 0, 0]])
 
-C_N = np.array([1,0,0,0])
+C_N = np.array([[1, 0, 0, 0]])
 
 R = np.eye(1)
 
-Q = np.array([[20, 0, 0, 0], [0, 1, 0, 0], [0, 0, 10, 0], [0, 0, 0, 1]])
+Q = np.array([[200, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
 
 K, P, poles = control.lqr(A, B, Q, R)
+
+# Q = np.array([
+#     [1.e+02, 0.e+00, 0.e+00, 0.e+00],
+#     [0.e+00, 2.e+02, 0.e+00, 0.e+00],
+#     [0.e+00, 0.e+00, 1.e-01, 0.e+00],
+#     [0.e+00, 0.e+00, 0.e+00, 1.e-01]
+# ])
+
+# K = np.array([[10.,         30.1567555,   5.0585504,   5.49344337]])
 
 
 print(K)
@@ -47,19 +56,18 @@ print(K)
 print()
 print(P)
 print()
-
 print(poles)
+
+N = (-np.linalg.inv(C_N @ np.linalg.inv(A - B @ K) @ B)).item()
+print()
+print(f"N = {N}")
 
 # LQR closed-loop response of x (first state)
 A_cl = A - B @ K
 
-C_x = np.array([[1, 0, 0, 0]])
 D_all = np.zeros((4, 1))
 
-# Precompensator for step tracking on x reference in closed-loop
-Nbar = -1.0 / (C_x @ np.linalg.inv(A_cl) @ B)
-
-sys_cl_all = control.ss(A_cl, B * Nbar.item(), np.eye(4), D_all)
+sys_cl_all = control.ss(A_cl, B * N, np.eye(4), D_all)
 
 t = np.linspace(0, 10, 1000)
 r = 0.1 * np.ones_like(t)
