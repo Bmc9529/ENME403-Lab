@@ -72,6 +72,7 @@ def format_complex(value):
 
 def parse_complex(text):
     value = text.strip().replace("I", "j").replace("i", "j")
+    value = value.replace("+-", "-").replace("-+", "-")
     if not value:
         raise ValueError("empty input")
     return complex(value)
@@ -222,8 +223,9 @@ def update_response_plot(a_cl, t_cl, y_cl, u):
 
 
 def apply_controller_from_poles(new_poles):
-    global K_current, N_current
-    target_poles = sort_poles(new_poles)
+    global K_current, N_current, last_poles_str
+    entered_poles = np.asarray(new_poles, dtype=complex).flatten()
+    target_poles = sort_poles(entered_poles)
     k_gain = compute_feedback_gain(target_poles)
     a_cl = A - B @ k_gain
     n_gain = compute_n(a_cl, B, C_N)
@@ -232,9 +234,10 @@ def apply_controller_from_poles(new_poles):
     K_current = k_gain
     N_current = n_gain
     desired_poles_state["values"] = target_poles
+    last_poles_str = [format_complex(p) for p in entered_poles]
 
     for idx, textbox in enumerate(pole_boxes):
-        set_textbox_value(textbox, format_complex(target_poles[idx]))
+        set_textbox_value(textbox, format_complex(entered_poles[idx]))
     for idx, textbox in enumerate(gain_boxes):
         set_textbox_value(textbox, f"{K_current.flatten()[idx]:.6g}")
 
@@ -282,13 +285,11 @@ def submit_gains():
 
 def submit_poles():
     """Submit pole values and update controller."""
-    global last_poles_str
     try:
         poles = []
         for textbox in pole_boxes:
             poles.append(parse_complex(textbox.text))
         apply_controller_from_poles(poles)
-        last_poles_str = [format_complex(p) for p in desired_poles_state["values"]]
     except Exception as exc:
         status_text.set_text(f"Poles submit failed: {exc}")
 
