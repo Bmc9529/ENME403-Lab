@@ -83,6 +83,14 @@ def compute_n(a_cl, b, c_n):
     return gain
 
 
+def compute_feedback_gain(target_poles):
+    poles = np.asarray(target_poles, dtype=complex).flatten()
+    unique_poles = np.unique(poles)
+    if unique_poles.size < poles.size:
+        return control.acker(A, B, poles)
+    return control.place(A, B, poles)
+
+
 def response_from_controller(k_gain, n_gain):
     a_cl = A - B @ k_gain
     sys_cl_all = control.ss(a_cl, B * n_gain, np.eye(6), np.zeros((6, 1)))
@@ -98,6 +106,73 @@ def set_textbox_value(textbox, value):
         textbox.set_val(value)
     finally:
         updating_widgets = False
+
+
+def lightweight_rendercursor(self):
+    """Reduce TextBox typing lag by deferring canvas redraws."""
+    fig = self.ax.get_figure(root=True)
+    if fig._get_renderer() is None:
+        fig.canvas.draw()
+
+    text = self.text_disp.get_text()
+    widthtext = text[:self.cursor_index]
+
+    bb_text = self.text_disp.get_window_extent()
+    self.text_disp.set_text(widthtext or ",")
+    bb_widthtext = self.text_disp.get_window_extent()
+
+    if bb_text.y0 == bb_text.y1:
+        bb_text.y0 -= bb_widthtext.height / 2
+        bb_text.y1 += bb_widthtext.height / 2
+    elif not widthtext:
+        bb_text.x1 = bb_text.x0
+    else:
+        bb_text.x1 = bb_text.x0 + bb_widthtext.width
+
+    self.cursor.set(
+        segments=[[(bb_text.x1, bb_text.y0), (bb_text.x1, bb_text.y1)]],
+        visible=True,
+    )
+    self.text_disp.set_text(text)
+
+    fig.canvas.draw_idle()
+
+
+def lightweight_click(self, event):
+    """Focus the textbox quickly without expensive character hit testing."""
+    if self.ignore(event):
+        return
+    if not self.ax.contains(event)[0]:
+        self.stop_typing()
+        return
+    if not self.eventson:
+        return
+    if event.canvas.mouse_grabber != self.ax:
+        event.canvas.grab_mouse(self.ax)
+    if not self.capturekeystrokes:
+        self.begin_typing()
+    self.cursor_index = len(self.text)
+    self._rendercursor()
+
+
+def lightweight_stop_typing(self):
+    """Hide the caret without forcing a blocking redraw."""
+    if self.capturekeystrokes:
+        self._on_stop_typing()
+        self._on_stop_typing = None
+        notifysubmit = True
+    else:
+        notifysubmit = False
+    self.capturekeystrokes = False
+    self.cursor.set_visible(False)
+    self.ax.get_figure(root=True).canvas.draw_idle()
+    if notifysubmit and self.eventson:
+        self._observers.process('submit', self.text)
+
+
+TextBox._rendercursor = lightweight_rendercursor
+TextBox._click = lightweight_click
+TextBox.stop_typing = lightweight_stop_typing
 
 
 def update_pole_plot(a_cl, target_poles):
@@ -149,7 +224,7 @@ def update_response_plot(a_cl, t_cl, y_cl, u):
 def apply_controller_from_poles(new_poles):
     global K_current, N_current
     target_poles = sort_poles(new_poles)
-    k_gain = control.place(A, B, target_poles)
+    k_gain = compute_feedback_gain(target_poles)
     a_cl = A - B @ k_gain
     n_gain = compute_n(a_cl, B, C_N)
     a_cl, t_cl, y_cl, u = response_from_controller(k_gain, n_gain)
@@ -203,7 +278,6 @@ def submit_gains():
         last_gains_str = [f"{K_current.flatten()[i]:.6g}" for i in range(6)]
     except Exception as exc:
         status_text.set_text(f"Gains submit failed: {exc}")
-        fig.canvas.draw_idle()
 
 
 def submit_poles():
@@ -217,7 +291,6 @@ def submit_poles():
         last_poles_str = [format_complex(p) for p in desired_poles_state["values"]]
     except Exception as exc:
         status_text.set_text(f"Poles submit failed: {exc}")
-        fig.canvas.draw_idle()
 
 
 def reset_gains():
