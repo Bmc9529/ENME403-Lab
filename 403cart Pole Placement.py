@@ -1,6 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.widgets import TextBox, Button
+from matplotlib.widgets import TextBox, Button, RadioButtons
 import control
 
 
@@ -14,6 +14,10 @@ M1 = 1.618  # [kg] pendulum mass
 # the mass of M2 and M3 will be one or the other, not in between these values.
 M2MIN = M3MIN = 0.75  # [kg] minimum cart mass
 M2MAX = M3MAX = 1.25  # [kg] maximum cart mass
+
+# current selected masses (start at minimum)
+M2_current = M2MIN
+M3_current = M3MIN
 
 
 SPRING_CONST = 175  # [N/m] spring stiffness
@@ -233,6 +237,37 @@ def update_response_plot(a_cl, t_cl, y_cl, u):
     fig.canvas.draw_idle()
 
 
+def recompute_system_matrices_and_refresh():
+    """Recompute A (and dependent matrices) using current M2/M3 selections and
+    refresh the closed-loop response using the existing gains `K_current`.
+    """
+    global M_INV, A_bl, A_br, A, B, N_current
+    # use currently selected masses
+    M_INV = np.linalg.inv(np.array([[M1, 0, 0], [0, M2_current, 0], [0, 0, M3_current]]))
+
+    A_bl = np.array([[-SPRING_CONST / M1, SPRING_CONST / M1, 0],
+                     [SPRING_CONST / M2_current, -2 * SPRING_CONST / M2_current, SPRING_CONST / M2_current],
+                     [0, SPRING_CONST / M3_current, -SPRING_CONST / M3_current]])
+
+    A_br = np.array([[-(C1 + K_M * K_M * K_G * K_G / (MOTOR_RESISTANCE * MOTOR_RADIUS * MOTOR_RADIUS)) / M1, 0, 0],
+                     [0, -C2 / M2_current, 0],
+                     [0, 0, -C3 / M3_current]]) @ M_INV
+
+    A = np.block([[A_tl, A_tr], [A_bl, A_br]])
+
+    B = np.array([[0], [0], [0], [ALPHA * K_M * K_G / (MOTOR_RESISTANCE * MOTOR_RADIUS * M1)], [0], [0]])
+
+    # If gains exist, recompute closed-loop response with current gains
+    try:
+        a_cl = A - B @ K_current
+    except NameError:
+        return
+
+    N_current = compute_n(a_cl, B, C_N)
+    a_cl, t_cl, y_cl, u = response_from_controller(K_current, N_current)
+    update_response_plot(a_cl, t_cl, y_cl, u)
+
+
 def apply_controller_from_poles(new_poles):
     global K_current, N_current, last_poles_str
     entered_poles = np.asarray(new_poles, dtype=complex).flatten()
@@ -392,6 +427,28 @@ reset_poles_btn.on_clicked(lambda event: reset_poles())
 # Store button references for testing
 submit_btn = submit_gains_btn
 reset_btn = submit_poles_btn
+
+# Radio buttons to select M2 and M3 masses (Min / Max)
+radio_ax_m2 = fig.add_subplot(inputs_gs[9, 0])
+radio_ax_m3 = fig.add_subplot(inputs_gs[9, 1])
+radio_ax_m2.set_title("M2 mass")
+radio_ax_m3.set_title("M3 mass")
+
+radio_m2 = RadioButtons(radio_ax_m2, ("Min", "Max"), active=0)
+radio_m3 = RadioButtons(radio_ax_m3, ("Min", "Max"), active=0)
+
+def _on_m2_change(label):
+    global M2_current
+    M2_current = M2MIN if label == "Min" else M2MAX
+    recompute_system_matrices_and_refresh()
+
+def _on_m3_change(label):
+    global M3_current
+    M3_current = M3MIN if label == "Min" else M3MAX
+    recompute_system_matrices_and_refresh()
+
+radio_m2.on_clicked(_on_m2_change)
+radio_m3.on_clicked(_on_m3_change)
 
 pole_ax = fig.add_subplot(graphs_gs[0, 0])
 position_ax = fig.add_subplot(graphs_gs[1, 0])
