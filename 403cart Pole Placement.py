@@ -3,6 +3,9 @@ import matplotlib.pyplot as plt
 from matplotlib.widgets import TextBox, Button
 import control
 
+
+# cart is 12V and 30V/s 
+
 np.set_printoptions(precision=3, suppress=True)
 
 
@@ -208,6 +211,12 @@ def update_response_plot(a_cl, t_cl, y_cl, u):
     velocity_lines[2].set_data(t_cl, y_cl[5])
 
     effort_line.set_data(t_cl, u)
+    # plot time-derivative of control effort
+    try:
+        du_dt = np.gradient(u, t_cl)
+    except Exception:
+        du_dt = np.gradient(u, np.concatenate((t_cl, t_cl[-1:])))
+    effort_dot_line.set_data(t_cl, du_dt)
 
     position_ax.relim()
     position_ax.autoscale_view()
@@ -215,6 +224,8 @@ def update_response_plot(a_cl, t_cl, y_cl, u):
     velocity_ax.autoscale_view()
     effort_ax.relim()
     effort_ax.autoscale_view()
+    # update legend to include derivative line
+    effort_ax.legend(loc="best")
 
     closed_loop_poles, _ = update_pole_plot(a_cl, desired_poles_state["values"])
     status_text.set_text(f"Closed-loop poles: {', '.join(format_complex(p) for p in closed_loop_poles)}")
@@ -414,6 +425,11 @@ effort_ax.set_ylabel("Control effort [V]")
 effort_ax.set_xlabel("Time [s]")
 effort_ax.set_title("Control Effort vs Time")
 effort_ax.grid(True, alpha=0.3)
+# reference limits for control effort: ±30 V (dashed) and ±12 V (dotted)
+effort_ax.axhline(30, color="tab:purple", linestyle="--", linewidth=1, alpha=0.8)
+effort_ax.axhline(-30, color="tab:purple", linestyle="--", linewidth=1, alpha=0.8)
+effort_ax.axhline(12, color="tab:olive", linestyle=":", linewidth=1, alpha=0.8)
+effort_ax.axhline(-12, color="tab:olive", linestyle=":", linewidth=1, alpha=0.8)
 
 position_lines = [
     position_ax.plot([], [], linewidth=2, label="x1")[0],
@@ -431,6 +447,8 @@ velocity_lines = [
 velocity_ax.legend(loc="best")
 
 effort_line = effort_ax.plot([], [], color="tab:red", linewidth=2, label="u(t)")[0]
+# derivative of control effort (du/dt)
+effort_dot_line = effort_ax.plot([], [], color="tab:green", linewidth=1.5, label="du/dt [V/s]")[0]
 effort_ax.legend(loc="best")
 
 desired_poles_state = {"values": sort_poles(DEFAULT_DESIRED_POLES)}
