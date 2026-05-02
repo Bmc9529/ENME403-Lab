@@ -189,12 +189,20 @@ def update_response_plot(a_cl, t_cl, y_cl, u):
 
     effort_line.set_data(t_cl, u)
 
+    # also plot derivative of control effort (du/dt)
+    try:
+        u_dot = np.gradient(u, t_cl)
+    except Exception:
+        u_dot = np.gradient(u)
+    effort_dot_line.set_data(t_cl, u_dot)
+
     position_ax.relim()
     position_ax.autoscale_view()
     velocity_ax.relim()
     velocity_ax.autoscale_view()
+    # keep control effort viewport fixed at ±33
     effort_ax.relim()
-    effort_ax.autoscale_view()
+    effort_ax.set_ylim(-33, 33)
 
     closed_loop_poles, _ = update_pole_plot(a_cl, desired_poles_state["values"])
     status_text.set_text(f"Closed-loop poles: {', '.join(format_complex(p) for p in closed_loop_poles)}")
@@ -389,7 +397,16 @@ velocity_line = velocity_ax.plot([], [], linewidth=2, label="x_dot")[0]
 angular_velocity_line = velocity_ax.plot([], [], linewidth=2, label="theta_dot")[0]
 velocity_ax.legend(loc="best")
 
+# Control effort: main signal and its time-derivative
 effort_line = effort_ax.plot([], [], color="tab:red", linewidth=2, label="u(t)")[0]
+effort_dot_line = effort_ax.plot([], [], color="tab:blue", linewidth=2, label="du/dt")[0]
+# Horizontal limit lines at ±10 and ±30
+effort_ax.axhline(10, color="0.45", linestyle="--", linewidth=1)
+effort_ax.axhline(-10, color="0.45", linestyle="--", linewidth=1)
+effort_ax.axhline(30, color="0.6", linestyle=":", linewidth=1)
+effort_ax.axhline(-30, color="0.6", linestyle=":", linewidth=1)
+# Fixed viewport ±33
+effort_ax.set_ylim(-33, 33)
 effort_ax.legend(loc="best")
 
 desired_poles_state = {"values": sort_poles(DEFAULT_DESIRED_POLES)}
