@@ -226,12 +226,16 @@ def plot_gain_set(label, t_cl, y_cl, u, r_vec, lab):
     fig, axes = plt.subplots(2, 1, figsize=(11, 8), sharex=True)
     fig.suptitle(f"Triple cart - {label}")
 
+    axes[0].plot(t_cl, y_cl[0], linewidth=2, label="Model x1")
+    axes[0].plot(t_cl, y_cl[1], linewidth=2, label="Model x2")
     axes[0].plot(t_cl, y_cl[2], linewidth=2, label="Model x3")
     axes[0].plot(t_cl, r_vec, color="k", linestyle="--", linewidth=1.5, label="Reference")
     if lab is not None:
+        axes[0].plot(lab["t"], lab["c1p"], linestyle="--", linewidth=1.5, alpha=0.8, label="Lab x1")
+        axes[0].plot(lab["t"], lab["c2p"], linestyle="--", linewidth=1.5, alpha=0.8, label="Lab x2")
         axes[0].plot(lab["t"], lab["c3p"], linestyle="--", linewidth=1.5, alpha=0.8, label="Lab x3")
-    axes[0].set_ylabel("Cart 3 position (m)")
-    axes[0].set_title("Cart 3 position")
+    axes[0].set_ylabel("Cart position (m)")
+    axes[0].set_title("All cart positions")
     axes[0].grid(True, alpha=0.3)
     axes[0].legend()
 
