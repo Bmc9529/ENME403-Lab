@@ -3,20 +3,41 @@ import matplotlib.pyplot as plt
 import control
 import pandas as pd
 
-M_P = 0.215 #[kg] pendulum mass
-M_C = 1.608 #[kg] cart mass
-L = 0.314 #[m] effective peduLum haLf-Length
-I_0 = 7.06 * 10**-3 #kg*m**2]
-R = 0.16 #[ohms]
-r = 0.0184 #[m] 
-K_G = 3.71  
-K_M = 0.0168 #v*s / rad
-C = 0 #N*s/m
-G = 9.81 #m/s**2
+M_P = 0.215  # [kg] pendulum mass
+M_C = 1.608  # [kg] cart mass
+L = 0.314  # [m] effective pendulum half-length
+I_0 = 7.06 * 10**-3  # [kg*m**2]
+R = 0.16  # [ohms]
+r = 0.0184  # [m]
+K_G = 3.71
+K_M = 0.0168  # [V*s / rad]
+C = 0  # [N*s/m]
+G = 9.81  # [m/s**2]
 
 USE_CSV = True
-CSV_PATH = "Copy_of_aro186_lqr_1.csv"
+DEFAULT_CSV_PATH = "Copy_of_aro186_lqr_1.csv"
 MAX_TIME = 2.5
+
+GAIN_SETS = [
+    {
+        "label": "LQR 1 - Lab gains",
+        "K": [10.0, 30.16, 5.06, 5.49],
+        "N": 10.0,
+        "csv_path": "Copy_of_aro186_lqr_1.csv",
+    },
+    {
+        "label": "LQR 2 - Gains set",
+        "K": [29.46, 35.04, 10.34, 7.19],
+        "N": 29.46,
+        "csv_path": "Copy_of_aro186_lqr2.csv",
+    },
+    {
+        "label": "LQR 3 - Gains set",
+        "K": [6.89, 12.7, 0.72, 2.6],
+        "N": 6.89,
+        "csv_path": "Copy_of_aro186_lqr3.csv",
+    },
+]
 
 
 def load_lab_data_controldesk(filepath):
@@ -72,46 +93,35 @@ def make_uniform_time(t_raw):
         raise ValueError("Non-increasing time values in CSV.")
     return np.arange(t_raw[0], t_raw[-1] + 0.5 * dt, dt)
 
-# desired_poLes = (s + 3) #change
-
-# k = np.array([[k_1, k_2, k_3, k_4]])
 
 A = np.array([
-    [0, 0,                                                                                          1,                                                                                    0],
-    [0, 0,                                                                                          0,                                                                                    1],
-    [0, (-M_P**2 * L**2 * G) / ((M_C + M_P)*I_0 + M_C*M_P*L**2),          ((I_0 + M_P*L**2)*(C*R*r**2 + K_M**2*K_G**2)) / (((M_C + M_P)*I_0 + M_C*M_P*L**2)*R*r**2),               0],
-    [0, ((M_C + M_P)*M_P*L*G) / ((M_C + M_P)*I_0 + M_C*M_P*L**2),        -(M_P*L*(C*R*r**2 + K_M**2*K_G**2)) / (((M_C + M_P)*I_0 + M_C*M_P*L**2)*R*r**2),                          0]
+    [0, 0, 1, 0],
+    [0, 0, 0, 1],
+    [0, (-M_P**2 * L**2 * G) / ((M_C + M_P) * I_0 + M_C * M_P * L**2),
+     ((I_0 + M_P * L**2) * (C * R * r**2 + K_M**2 * K_G**2)) /
+     (((M_C + M_P) * I_0 + M_C * M_P * L**2) * R * r**2), 0],
+    [0, ((M_C + M_P) * M_P * L * G) / ((M_C + M_P) * I_0 + M_C * M_P * L**2),
+     -(M_P * L * (C * R * r**2 + K_M**2 * K_G**2)) /
+     (((M_C + M_P) * I_0 + M_C * M_P * L**2) * R * r**2), 0]
 ])
 
 B = np.array([
     [0],
     [0],
-    [-(I_0 + M_P*L**2)*K_M*K_G / (((M_C + M_P)*I_0 + M_C*M_P*L**2)*R*r)],
-    [M_P*L*K_M*K_G / (((M_C + M_P)*I_0 + M_C*M_P*L**2)*R*r)]
+    [-(I_0 + M_P * L**2) * K_M * K_G /
+     (((M_C + M_P) * I_0 + M_C * M_P * L**2) * R * r)],
+    [M_P * L * K_M * K_G /
+     (((M_C + M_P) * I_0 + M_C * M_P * L**2) * R * r)]
 ])
-
-C = np.array([[1, 0, 0, 0], [0, 1, 0, 0]])
 
 C_N = np.array([[1, 0, 0, 0]])
 
-R = np.eye(1)
-
+R_mat = np.eye(1)
 Q = np.array([[200, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
 
-K, P, poles = control.lqr(A, B, Q, R)
-
-# Q = np.array([
-#     [1.e+02, 0.e+00, 0.e+00, 0.e+00],
-#     [0.e+00, 2.e+02, 0.e+00, 0.e+00],
-#     [0.e+00, 0.e+00, 1.e-01, 0.e+00],
-#     [0.e+00, 0.e+00, 0.e+00, 1.e-01]
-# ])
-
-# K = np.array([[10.,         30.1567555,   5.0585504,   5.49344337]])
-
+K, P, poles = control.lqr(A, B, Q, R_mat)
 
 print(K)
-
 print()
 print(P)
 print()
@@ -121,101 +131,97 @@ N = (-np.linalg.inv(C_N @ np.linalg.inv(A - B @ K) @ B)).item()
 print()
 print(f"N = {N}")
 
-# LQR closed-loop response of x (first state)
-A_cl = A - B @ K
-
 D_all = np.zeros((4, 1))
 
-sys_cl_all = control.ss(A_cl, B * N, np.eye(4), D_all)
 
-t_lab = None
-lab_names = None
-lab_signals = None
+def load_pendulum_lab_data(csv_path, max_time):
+    t_lab, lab_names, lab_signals = load_lab_data_controldesk(csv_path)
+    cart_pos = get_signal(lab_names, lab_signals, ["Cart_Position", "CP_Final"])
+    cart_vel = get_signal(lab_names, lab_signals, ["Cart_Velocity", "CV_Final"])
+    pend_pos = get_signal(lab_names, lab_signals, ["Pendulum_Position_Up", "PP_Final"])
+    pend_vel = get_signal(lab_names, lab_signals, ["Pendulum_Velocity", "PV_Final"])
+    motor_voltage = get_signal(lab_names, lab_signals, "Motor_Voltage")
+    control_input = get_signal(lab_names, lab_signals, "Control_Input")
 
-cart_pos_lab = None
-cart_vel_lab = None
-pend_pos_lab = None
-pend_vel_lab = None
-motor_voltage_lab = None
-control_input_lab = None
+    if max_time is not None:
+        lab_mask = t_lab <= max_time
+        t_lab = t_lab[lab_mask]
+        cart_pos = cart_pos[lab_mask]
+        cart_vel = cart_vel[lab_mask]
+        pend_pos = pend_pos[lab_mask]
+        pend_vel = pend_vel[lab_mask]
+        motor_voltage = motor_voltage[lab_mask]
+        control_input = control_input[lab_mask]
 
-if USE_CSV:
-    t_lab, lab_names, lab_signals = load_lab_data_controldesk(CSV_PATH)
-    cart_pos_lab = get_signal(lab_names, lab_signals, ["Cart_Position", "CP_Final"])
-    cart_vel_lab = get_signal(lab_names, lab_signals, ["Cart_Velocity", "CV_Final"])
-    pend_pos_lab = get_signal(lab_names, lab_signals, ["Pendulum_Position_Up", "PP_Final"])
-    pend_vel_lab = get_signal(lab_names, lab_signals, ["Pendulum_Velocity", "PV_Final"])
-    motor_voltage_lab = get_signal(lab_names, lab_signals, "Motor_Voltage")
-    control_input_lab = get_signal(lab_names, lab_signals, "Control_Input")
+    return {
+        "t": t_lab,
+        "cart_pos": cart_pos,
+        "cart_vel": cart_vel,
+        "pend_pos": pend_pos,
+        "pend_vel": pend_vel,
+        "motor_voltage": motor_voltage,
+        "control_input": control_input,
+    }
 
-    lab_mask = t_lab <= MAX_TIME
-    t_lab = t_lab[lab_mask]
-    cart_pos_lab = cart_pos_lab[lab_mask]
-    cart_vel_lab = cart_vel_lab[lab_mask]
-    pend_pos_lab = pend_pos_lab[lab_mask]
-    pend_vel_lab = pend_vel_lab[lab_mask]
-    motor_voltage_lab = motor_voltage_lab[lab_mask]
-    control_input_lab = control_input_lab[lab_mask]
 
-    t_model = make_uniform_time(t_lab)
-    t = t_model
-    r = 0.1 * np.ones_like(t)
-else:
-    t = np.linspace(0, MAX_TIME, 1000)
-    r = 0.1 * np.ones_like(t)
+def simulate_gain_set(k_values, n_gain, t_vec, r_vec):
+    k_mat = np.asarray(k_values, dtype=float).reshape(1, 4)
+    a_cl = A - B @ k_mat
+    sys_cl = control.ss(a_cl, B * n_gain, np.eye(4), D_all)
+    t_cl, y_cl = control.forced_response(sys_cl, T=t_vec, U=r_vec)
+    u = (-k_mat @ y_cl + n_gain * r_vec).flatten()
+    return t_cl, y_cl, u
 
-t_cl, y_cl = control.forced_response(sys_cl_all, T=t, U=r)
-# Control effort: u(t) = -Kx(t) + N r(t)
-u = (-K @ y_cl + N * r).flatten()
 
-fig, axs = plt.subplots(3, 2, figsize=(12, 9), sharex=True)
-state_labels = ['x [m]', 'theta [rad]', 'x_dot [m/s]', 'theta_dot [rad/s]']
-axes = axs.flatten()
+def plot_gain_set(label, t_cl, y_cl, u, r_vec, lab):
+    fig, axes = plt.subplots(3, 1, figsize=(11, 9), sharex=True)
+    fig.suptitle(f"Inverted pendulum - {label}")
 
-for i, ax in enumerate(axes[:4]):
-    ax.plot(t_cl, y_cl[i], linewidth=2)
-    if i == 0:
-        ax.axhline(0.1, color='k', linestyle='--', linewidth=1, label='x reference (0.1)')
-        ax.legend()
-    ax.set_ylabel(state_labels[i])
-    ax.grid(True, alpha=0.3)
-
-if USE_CSV:
-    axes[0].plot(t_lab, cart_pos_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='x lab')
+    axes[0].plot(t_cl, y_cl[0], linewidth=2, label="Model x")
+    axes[0].plot(t_cl, r_vec, color="k", linestyle="--", linewidth=1.5, label="Reference")
+    if lab is not None:
+        axes[0].plot(lab["t"], lab["cart_pos"], linestyle="--", linewidth=1.5, alpha=0.8, label="Lab x")
+    axes[0].set_ylabel("Cart position (m)")
+    axes[0].set_title("Cart position")
+    axes[0].grid(True, alpha=0.3)
     axes[0].legend()
-    axes[1].plot(t_lab, pend_pos_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='theta lab')
+
+    axes[1].plot(t_cl, y_cl[1], linewidth=2, label="Model theta")
+    if lab is not None:
+        axes[1].plot(lab["t"], lab["pend_pos"], linestyle="--", linewidth=1.5, alpha=0.8, label="Lab theta")
+    axes[1].set_ylabel("Pendulum angle (rad)")
+    axes[1].set_title("Pendulum angle")
+    axes[1].grid(True, alpha=0.3)
     axes[1].legend()
-    axes[2].plot(t_lab, cart_vel_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='x_dot lab')
+
+    axes[2].plot(t_cl, u, color="tab:red", linewidth=2, label="Model voltage")
+    if lab is not None:
+        axes[2].plot(lab["t"], lab["control_input"], linewidth=1.5, alpha=0.7, label="Lab control input")
+        axes[2].plot(lab["t"], lab["motor_voltage"], linewidth=2, alpha=0.9, label="Lab motor voltage")
+    axes[2].axhline(12, color="r", linestyle="--", linewidth=1)
+    axes[2].axhline(-12, color="r", linestyle="--", linewidth=1)
+    axes[2].set_ylabel("Voltage (V)")
+    axes[2].set_xlabel("Time (s)")
+    axes[2].set_title("Control voltage")
+    axes[2].grid(True, alpha=0.3)
     axes[2].legend()
-    axes[3].plot(t_lab, pend_vel_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='theta_dot lab')
-    axes[3].legend()
 
-# Fifth plot: control effort
-axes[4].plot(t_cl, u, color='tab:red', linewidth=2, label='u(t)')
-axes[4].set_ylabel('u [V]')
-axes[4].set_xlabel('Time [s]')
-axes[4].grid(True, alpha=0.3)
-axes[4].legend()
+    plt.tight_layout()
 
-if USE_CSV:
-    axes[4].plot(t_lab, control_input_lab, linewidth=1.5, alpha=0.7, label='lab control input')
-    axes[4].plot(t_lab, motor_voltage_lab, linewidth=2, alpha=0.9, label='lab motor voltage')
-    axes[4].legend()
 
-# reference limits for control effort: ±30 V (dashed) and ±12 V (dotted)
-axes[4].axhline(30, color="tab:purple", linestyle="--", linewidth=1, alpha=0.8)
-axes[4].axhline(-30, color="tab:purple", linestyle="--", linewidth=1, alpha=0.8)
-axes[4].axhline(12, color="tab:olive", linestyle=":", linewidth=1, alpha=0.8)
-axes[4].axhline(-12, color="tab:olive", linestyle=":", linewidth=1, alpha=0.8)
-axes[4].text(t_cl[0], 30, "±30 V limit", color='tab:purple', va='bottom')
-axes[4].text(t_cl[0], 12, "±12 V limit", color='tab:olive', va='bottom')
+for gain_set in GAIN_SETS:
+    lab_data = None
+    if USE_CSV:
+        csv_path = gain_set.get("csv_path") or DEFAULT_CSV_PATH
+        lab_data = load_pendulum_lab_data(csv_path, MAX_TIME)
+        t_model = make_uniform_time(lab_data["t"])
+        t_vec = t_model
+        r_vec = 0.1 * np.ones_like(t_vec)
+    else:
+        t_vec = np.linspace(0, MAX_TIME, 1000)
+        r_vec = 0.1 * np.ones_like(t_vec)
 
-# Hide unused sixth panel
-axes[5].axis('off')
+    t_cl, y_cl, u = simulate_gain_set(gain_set["K"], gain_set["N"], t_vec, r_vec)
+    plot_gain_set(gain_set["label"], t_cl, y_cl, u, r_vec, lab_data)
 
-axs[1, 0].set_xlabel('Time [s]')
-axs[1, 1].set_xlabel('Time [s]')
-fig.suptitle('Closed-loop LQR Step Response (4 states + control effort)')
-plt.tight_layout()
 plt.show()
-

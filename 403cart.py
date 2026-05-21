@@ -87,8 +87,29 @@ T = 1.5                # [s] random pulse period
 RNG_SEED = 403         # set seed for repeatable random pulses
 
 USE_CSV = True
-CSV_PATH = "Copy_of_bmc200.csv"
+DEFAULT_CSV_PATH = "Copy_of_bmc200.csv"
 MAX_TIME = 5
+
+GAIN_SETS = [
+    {
+        "label": "Set 1 - LQR Q=diag(1,1,500,1,1,1) R=1",
+        "K": [7.82, 8.33, 6.26, 2.99, 0.98, 0.84],
+        "N": 22.4,
+        "csv_path": "Copy_of_bmc200.csv",
+    },
+    {
+        "label": "Set 2 - Chat gains optimized",
+        "K": [4.68, 6.9, 5.75, 2.17, 0.85, 0.75],
+        "N": 17.3263,
+        "csv_path": "Copy_of_bmc200_set2.csv",
+    },
+    {
+        "label": "Set 3 - Poles all -16",
+        "K": [976.26, -1870.81, 1052.81, 42.49, -23.25, 7.21],
+        "N": 157.99,
+        "csv_path": "Copy_of_bmc200_set3.csv",
+    },
+]
 
 M_INV = np.linalg.inv(np.array([[M1, 0, 0],
                                [0, M2MIN, 0],
@@ -136,150 +157,114 @@ print(f"N = {N}")
 
 # LQR closed-loop response (6 states)
 A_cl = A - B @ K
-
 D_all = np.zeros((6, 1))
 
-sys_cl_all = control.ss(A_cl, B * N, np.eye(6), D_all)
 
-t_lab = None
-lab_names = None
-lab_signals = None
+def load_cart_lab_data(csv_path, max_time):
+    t_lab, lab_names, lab_signals = load_lab_data_controldesk(csv_path)
+    c1p = get_signal(lab_names, lab_signals, "C1P")
+    c2p = get_signal(lab_names, lab_signals, "C2P")
+    c3p = get_signal(lab_names, lab_signals, "C3P")
+    c1v = get_signal(lab_names, lab_signals, "C1V")
+    c2v = get_signal(lab_names, lab_signals, "C2V")
+    c3v = get_signal(lab_names, lab_signals, "C3V")
+    commanded_voltage = get_signal(lab_names, lab_signals, "CMV")
+    actual_voltage = get_signal(lab_names, lab_signals, "RMV")
+    reference_command = get_signal(lab_names, lab_signals, "PC")
 
-c1p_lab = None
-c2p_lab = None
-c3p_lab = None
-c1v_lab = None
-c2v_lab = None
-c3v_lab = None
-commanded_voltage_lab = None
-actual_voltage_lab = None
-reference_command_lab = None
+    if max_time is not None:
+        lab_mask = t_lab <= max_time
+        t_lab = t_lab[lab_mask]
+        c1p = c1p[lab_mask]
+        c2p = c2p[lab_mask]
+        c3p = c3p[lab_mask]
+        c1v = c1v[lab_mask]
+        c2v = c2v[lab_mask]
+        c3v = c3v[lab_mask]
+        commanded_voltage = commanded_voltage[lab_mask]
+        actual_voltage = actual_voltage[lab_mask]
+        reference_command = reference_command[lab_mask]
 
-if USE_CSV:
-    t_lab, lab_names, lab_signals = load_lab_data_controldesk(CSV_PATH)
-    c1p_lab = get_signal(lab_names, lab_signals, "C1P")
-    c2p_lab = get_signal(lab_names, lab_signals, "C2P")
-    c3p_lab = get_signal(lab_names, lab_signals, "C3P")
-    c1v_lab = get_signal(lab_names, lab_signals, "C1V")
-    c2v_lab = get_signal(lab_names, lab_signals, "C2V")
-    c3v_lab = get_signal(lab_names, lab_signals, "C3V")
-    commanded_voltage_lab = get_signal(lab_names, lab_signals, "CMV")
-    actual_voltage_lab = get_signal(lab_names, lab_signals, "RMV")
-    reference_command_lab = get_signal(lab_names, lab_signals, "PC")
+    return {
+        "t": t_lab,
+        "c1p": c1p,
+        "c2p": c2p,
+        "c3p": c3p,
+        "c1v": c1v,
+        "c2v": c2v,
+        "c3v": c3v,
+        "commanded_voltage": commanded_voltage,
+        "actual_voltage": actual_voltage,
+        "reference": reference_command,
+    }
 
-    lab_mask = t_lab <= MAX_TIME
-    t_lab = t_lab[lab_mask]
-    c1p_lab = c1p_lab[lab_mask]
-    c2p_lab = c2p_lab[lab_mask]
-    c3p_lab = c3p_lab[lab_mask]
-    c1v_lab = c1v_lab[lab_mask]
-    c2v_lab = c2v_lab[lab_mask]
-    c3v_lab = c3v_lab[lab_mask]
-    commanded_voltage_lab = commanded_voltage_lab[lab_mask]
-    actual_voltage_lab = actual_voltage_lab[lab_mask]
-    reference_command_lab = reference_command_lab[lab_mask]
 
-    t_model = make_uniform_time(t_lab)
-    r_step = np.interp(t_model, t_lab, reference_command_lab)
-    t = t_model
-else:
-    t = np.linspace(0, MAX_TIME, 1000)
-
-    # Random pulse reference: 0 until STEP_START_TIME, then new random level every T.
-    # 250 mm and 500 mm commanded pulses correspond to +/-125 mm and +/-250 mm about zero.
+def build_random_reference(t_vec):
     pulse_levels = np.array([-rMAX / 2, -rMIN / 2, rMIN / 2, rMAX / 2])
-    r_step = np.zeros_like(t)
+    r_vec = np.zeros_like(t_vec)
     rng = np.random.default_rng(RNG_SEED)
 
-    active = t >= STEP_START_TIME
+    active = t_vec >= STEP_START_TIME
     if np.any(active):
-        period_index = np.floor((t[active] - STEP_START_TIME) / T).astype(int)
+        period_index = np.floor((t_vec[active] - STEP_START_TIME) / T).astype(int)
         n_periods = period_index.max() + 1
         random_levels = rng.choice(pulse_levels, size=n_periods)
-        r_step[active] = random_levels[period_index]
+        r_vec[active] = random_levels[period_index]
+    return r_vec
 
-t_cl, y_cl = control.forced_response(sys_cl_all, T=t, U=r_step)
-# Control effort: u(t) = -Kx(t) + N r(t)
-u = (-K @ y_cl + N * r_step).flatten()
 
-fig, axs = plt.subplots(3, 1, figsize=(11, 10), sharex=True)
+def simulate_gain_set(k_values, n_gain, t_vec, r_vec):
+    k_mat = np.asarray(k_values, dtype=float).reshape(1, 6)
+    a_cl = A - B @ k_mat
+    sys_cl = control.ss(a_cl, B * n_gain, np.eye(6), D_all)
+    t_cl, y_cl = control.forced_response(sys_cl, T=t_vec, U=r_vec)
+    u = (-k_mat @ y_cl + n_gain * r_vec).flatten()
+    return t_cl, y_cl, u
 
-# Positions x1, x2, x3
-axs[0].plot(t_cl, y_cl[0], linewidth=2, label='x1 model')
-axs[0].plot(t_cl, y_cl[1], linewidth=2, label='x2 model')
-axs[0].plot(t_cl, y_cl[2], linewidth=2, label='x3 model')
-axs[0].plot(t_cl, r_step, color='k', linestyle='--', linewidth=1.5, label='reference r(t)')
-if USE_CSV:
-    axs[0].plot(t_lab, c1p_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='x1 lab')
-    axs[0].plot(t_lab, c2p_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='x2 lab')
-    axs[0].plot(t_lab, c3p_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='x3 lab')
-axs[0].set_ylabel('Position [m]')
-axs[0].set_title('Cart Positions vs Step Input')
-axs[0].grid(True, alpha=0.3)
-axs[0].legend()
 
-# Velocities x1_dot, x2_dot, x3_dot
-axs[1].plot(t_cl, y_cl[3], linewidth=2, label='x1_dot model')
-axs[1].plot(t_cl, y_cl[4], linewidth=2, label='x2_dot model')
-axs[1].plot(t_cl, y_cl[5], linewidth=2, label='x3_dot model')
-if USE_CSV:
-    axs[1].plot(t_lab, c1v_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='x1_dot lab')
-    axs[1].plot(t_lab, c2v_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='x2_dot lab')
-    axs[1].plot(t_lab, c3v_lab, linestyle='--', linewidth=1.5, alpha=0.8, label='x3_dot lab')
-axs[1].set_ylabel('Velocity [m/s]')
-axs[1].set_title('Cart Velocities vs Step Input')
-axs[1].grid(True, alpha=0.3)
-axs[1].legend()
+def plot_gain_set(label, t_cl, y_cl, u, r_vec, lab):
+    fig, axes = plt.subplots(2, 1, figsize=(11, 8), sharex=True)
+    fig.suptitle(f"Triple cart - {label}")
 
-# Control effort
-axs[2].plot(t_cl, u, color='tab:red', linewidth=2, label='u(t)')
-axs[2].set_ylabel('Control effort [V]')
-axs[2].set_xlabel('Time [s]')
-axs[2].set_title('Control Effort vs Time')
-axs[2].grid(True, alpha=0.3)
-# reference limits for control effort: ±30 V (dashed) and ±12 V (dotted)
-axs[2].axhline(30, color="tab:purple", linestyle="--", linewidth=1, alpha=0.8)
-axs[2].axhline(-30, color="tab:purple", linestyle="--", linewidth=1, alpha=0.8)
-axs[2].axhline(12, color="tab:olive", linestyle=":", linewidth=1, alpha=0.8)
-axs[2].axhline(-12, color="tab:olive", linestyle=":", linewidth=1, alpha=0.8)
-axs[2].text(t_cl[0], 30, "±30 V limit", color='tab:purple', va='bottom')
-axs[2].text(t_cl[0], 12, "±12 V limit", color='tab:olive', va='bottom')
-axs[2].legend()
+    axes[0].plot(t_cl, y_cl[2], linewidth=2, label="Model x3")
+    axes[0].plot(t_cl, r_vec, color="k", linestyle="--", linewidth=1.5, label="Reference")
+    if lab is not None:
+        axes[0].plot(lab["t"], lab["c3p"], linestyle="--", linewidth=1.5, alpha=0.8, label="Lab x3")
+    axes[0].set_ylabel("Cart 3 position (m)")
+    axes[0].set_title("Cart 3 position")
+    axes[0].grid(True, alpha=0.3)
+    axes[0].legend()
 
-if USE_CSV:
-    fig_v = plt.figure()
-    plt.plot(t_cl, u, label="Model Voltage", linewidth=2)
-    plt.plot(t_lab, commanded_voltage_lab, label="Lab Commanded Voltage", linewidth=1.5, alpha=0.7)
-    plt.plot(t_lab, actual_voltage_lab, label="Lab Actual Voltage", linewidth=2, alpha=0.9)
+    axes[1].plot(t_cl, u, color="tab:red", linewidth=2, label="Model voltage")
+    if lab is not None:
+        axes[1].plot(lab["t"], lab["commanded_voltage"], linewidth=1.5, alpha=0.7, label="Lab commanded")
+        axes[1].plot(lab["t"], lab["actual_voltage"], linewidth=2, alpha=0.9, label="Lab actual")
+    axes[1].axhline(12, color="r", linestyle="--", linewidth=1)
+    axes[1].axhline(-12, color="r", linestyle="--", linewidth=1)
+    axes[1].set_ylabel("Voltage (V)")
+    axes[1].set_xlabel("Time (s)")
+    axes[1].set_title("Control voltage")
+    axes[1].grid(True, alpha=0.3)
+    axes[1].legend()
 
-    plt.axhline(12, color='r', linestyle='--', linewidth=1)
-    plt.axhline(-12, color='r', linestyle='--', linewidth=1)
+    plt.tight_layout()
 
-    plt.grid(True)
-    plt.xlabel("Time (s)")
-    plt.ylabel("Voltage (V)")
-    plt.title("Motor Voltage: Model vs Lab")
-    plt.legend()
-    plt.show()
 
-    du_model = np.gradient(u, t_cl)
-    actual_slew = np.gradient(actual_voltage_lab, t_lab)
+for gain_set in GAIN_SETS:
+    lab_data = None
+    if USE_CSV:
+        csv_path = gain_set.get("csv_path") or DEFAULT_CSV_PATH
+        lab_data = load_cart_lab_data(csv_path, MAX_TIME)
+        t_model = make_uniform_time(lab_data["t"])
+        r_step = np.interp(t_model, lab_data["t"], lab_data["reference"])
+        t_vec = t_model
+    else:
+        t_vec = np.linspace(0, MAX_TIME, 1000)
+        r_step = build_random_reference(t_vec)
 
-    fig_slew = plt.figure()
-    plt.plot(t_cl, du_model, label="Model Slew", linewidth=2)
-    plt.plot(t_lab, actual_slew, label="Lab Actual Slew", linewidth=2, alpha=0.8)
+    t_cl, y_cl, u = simulate_gain_set(gain_set["K"], gain_set["N"], t_vec, r_step)
+    plot_gain_set(gain_set["label"], t_cl, y_cl, u, r_step, lab_data)
 
-    plt.axhline(30, color='r', linestyle='--', linewidth=1)
-    plt.axhline(-30, color='r', linestyle='--', linewidth=1)
-
-    plt.grid(True)
-    plt.xlabel("Time (s)")
-    plt.ylabel("Slew Rate (V/s)")
-    plt.title("Voltage Slew Rate: Model vs Lab")
-    plt.legend()
-    plt.show()
-
-fig.suptitle('Closed-loop LQR Response')
-plt.tight_layout()
 plt.show()
+
 
