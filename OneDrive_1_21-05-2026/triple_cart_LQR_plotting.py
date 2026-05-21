@@ -157,7 +157,7 @@ print(f"  Max slew:    {max_slew:.1f} V/s  (limit {slew_limit} V/s)")
 # ------------------------------------------------------------
 # Cart 3 position (model vs lab + command)
 # ------------------------------------------------------------
-'''
+
 fig = plt.figure()
 fig.suptitle("Triple carts - Plot 3", fontsize=13)
 
@@ -173,7 +173,7 @@ plt.legend()
 plt.show()
 
 
-'''
+
 # ------------------------------------------------------------
 # Voltage comparison (Model vs commanded vs actual)
 # ------------------------------------------------------------
@@ -197,7 +197,7 @@ plt.ylabel("Voltage (V)")
 plt.title("Motor Voltage: Commanded vs Actual")
 plt.legend()
 plt.show()
-"""
+
 
 # ------------------------------------------------------------
 # Slew rate comparison (Model vs actual)
@@ -230,4 +230,3 @@ plt.ylabel("Slew Error (V/s)")
 plt.title("Slew Rate Error (Model vs Actual)")
 plt.legend()
 plt.show()
-"""

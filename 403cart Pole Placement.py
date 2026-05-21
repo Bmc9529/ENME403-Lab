@@ -2,11 +2,70 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.widgets import TextBox, Button, RadioButtons
 import control
+import pandas as pd
 
 
 # cart is 12V and 30V/s 
 
 np.set_printoptions(precision=3, suppress=True)
+
+USE_CSV = True
+CSV_PATH = "Copy_of_bmc200_set2.csv"
+MAX_TIME = 2.5
+
+
+def load_lab_data_controldesk(filepath):
+    df = pd.read_csv(filepath, header=None, low_memory=False)
+
+    name_row = None
+    if (df.iloc[:, 0] == "path").any():
+        name_row = df.index[df.iloc[:, 0] == "path"][0]
+    elif (df.iloc[:, 0] == "trace_names").any():
+        name_row = df.index[df.iloc[:, 0] == "trace_names"][0]
+    else:
+        raise ValueError("No trace names row found in CSV.")
+
+    raw_names = df.iloc[name_row, 1:].astype(str).tolist()
+
+    data_start = df.index[df.iloc[:, 0] == "trace_values"][0]
+    data = df.iloc[data_start:, 1:].to_numpy(dtype=float)
+
+    t_raw = data[:, 0]
+    signals = data[:, 1:]
+    names = raw_names[1:]
+
+    valid = ~np.isnan(t_raw)
+    return t_raw[valid], names, signals[valid]
+
+
+def find_signal(names, signals, key):
+    key_upper = key.upper()
+    for idx, name in enumerate(names):
+        name_norm = str(name).replace('"', '').replace("'", "")
+        name_upper = name_norm.upper()
+        if key_upper in name_upper:
+            if "_GAIN" in name_upper and "_GAIN" not in key_upper:
+                continue
+            return signals[:, idx]
+    raise ValueError(f"Signal '{key}' not found in CSV.")
+
+
+def get_signal(names, signals, keys):
+    if isinstance(keys, str):
+        keys = [keys]
+    for key in keys:
+        try:
+            return find_signal(names, signals, key)
+        except ValueError:
+            continue
+    raise ValueError(f"None of the signals {keys} found in CSV.")
+
+
+def make_uniform_time(t_raw):
+    dt = np.median(np.diff(t_raw))
+    if dt <= 0:
+        raise ValueError("Non-increasing time values in CSV.")
+    return np.arange(t_raw[0], t_raw[-1] + 0.5 * dt, dt)
 
 
 M1 = 1.618  # [kg] pendulum mass
@@ -87,7 +146,7 @@ def parse_complex(text):
 
 def compute_n(a_cl, b, c_n):
     solution = np.linalg.solve(a_cl, b)
-    gain = -1.0 / float(c_n @ solution)
+    gain = -1.0 / float((c_n @ solution).item())
     return gain
 
 
@@ -366,17 +425,59 @@ def reset_poles():
 
 # Random pulse reference: 0 until STEP_START_TIME, then new random level every T.
 # 250 mm and 500 mm commanded pulses correspond to +/-125 mm and +/-250 mm about zero.
-t = np.linspace(0, 10, 200)
-pulse_levels = np.array([-rMAX / 2, -rMIN / 2, rMIN / 2, rMAX / 2])
-r_step = np.zeros_like(t)
-rng = np.random.default_rng(RNG_SEED)
+t_lab = None
+lab_names = None
+lab_signals = None
 
-active = t >= STEP_START_TIME
-if np.any(active):
-    period_index = np.floor((t[active] - STEP_START_TIME) / T).astype(int)
-    n_periods = period_index.max() + 1
-    random_levels = rng.choice(pulse_levels, size=n_periods)
-    r_step[active] = random_levels[period_index]
+c1p_lab = None
+c2p_lab = None
+c3p_lab = None
+c1v_lab = None
+c2v_lab = None
+c3v_lab = None
+commanded_voltage_lab = None
+actual_voltage_lab = None
+reference_command_lab = None
+
+if USE_CSV:
+    t_lab, lab_names, lab_signals = load_lab_data_controldesk(CSV_PATH)
+    c1p_lab = get_signal(lab_names, lab_signals, "C1P")
+    c2p_lab = get_signal(lab_names, lab_signals, "C2P")
+    c3p_lab = get_signal(lab_names, lab_signals, "C3P")
+    c1v_lab = get_signal(lab_names, lab_signals, "C1V")
+    c2v_lab = get_signal(lab_names, lab_signals, "C2V")
+    c3v_lab = get_signal(lab_names, lab_signals, "C3V")
+    commanded_voltage_lab = get_signal(lab_names, lab_signals, "CMV")
+    actual_voltage_lab = get_signal(lab_names, lab_signals, "RMV")
+    reference_command_lab = get_signal(lab_names, lab_signals, "PC")
+
+    lab_mask = t_lab <= MAX_TIME
+    t_lab = t_lab[lab_mask]
+    c1p_lab = c1p_lab[lab_mask]
+    c2p_lab = c2p_lab[lab_mask]
+    c3p_lab = c3p_lab[lab_mask]
+    c1v_lab = c1v_lab[lab_mask]
+    c2v_lab = c2v_lab[lab_mask]
+    c3v_lab = c3v_lab[lab_mask]
+    commanded_voltage_lab = commanded_voltage_lab[lab_mask]
+    actual_voltage_lab = actual_voltage_lab[lab_mask]
+    reference_command_lab = reference_command_lab[lab_mask]
+
+    t_model = make_uniform_time(t_lab)
+    r_step = np.interp(t_model, t_lab, reference_command_lab)
+    t = t_model
+else:
+    t = np.linspace(0, MAX_TIME, 200)
+    pulse_levels = np.array([-rMAX / 2, -rMIN / 2, rMIN / 2, rMAX / 2])
+    r_step = np.zeros_like(t)
+    rng = np.random.default_rng(RNG_SEED)
+
+    active = t >= STEP_START_TIME
+    if np.any(active):
+        period_index = np.floor((t[active] - STEP_START_TIME) / T).astype(int)
+        n_periods = period_index.max() + 1
+        random_levels = rng.choice(pulse_levels, size=n_periods)
+        r_step[active] = random_levels[period_index]
 
 
 fig = plt.figure(figsize=(18, 12))
@@ -494,6 +595,10 @@ position_lines = [
     position_ax.plot([], [], linewidth=2, label="x3")[0],
 ]
 reference_line = position_ax.plot([], [], color="k", linestyle="--", linewidth=1.5, label="reference r(t)")[0]
+if USE_CSV:
+    position_ax.plot(t_lab, c1p_lab, linestyle="--", linewidth=1.5, alpha=0.8, label="x1 lab")
+    position_ax.plot(t_lab, c2p_lab, linestyle="--", linewidth=1.5, alpha=0.8, label="x2 lab")
+    position_ax.plot(t_lab, c3p_lab, linestyle="--", linewidth=1.5, alpha=0.8, label="x3 lab")
 position_ax.legend(loc="best")
 
 velocity_lines = [
@@ -501,11 +606,18 @@ velocity_lines = [
     velocity_ax.plot([], [], linewidth=2, label="x2_dot")[0],
     velocity_ax.plot([], [], linewidth=2, label="x3_dot")[0],
 ]
+if USE_CSV:
+    velocity_ax.plot(t_lab, c1v_lab, linestyle="--", linewidth=1.5, alpha=0.8, label="x1_dot lab")
+    velocity_ax.plot(t_lab, c2v_lab, linestyle="--", linewidth=1.5, alpha=0.8, label="x2_dot lab")
+    velocity_ax.plot(t_lab, c3v_lab, linestyle="--", linewidth=1.5, alpha=0.8, label="x3_dot lab")
 velocity_ax.legend(loc="best")
 
 effort_line = effort_ax.plot([], [], color="tab:red", linewidth=2, label="u(t)")[0]
 # derivative of control effort (du/dt)
 effort_dot_line = effort_ax.plot([], [], color="tab:green", linewidth=1.5, label="du/dt [V/s]")[0]
+if USE_CSV:
+    effort_ax.plot(t_lab, commanded_voltage_lab, linestyle="--", linewidth=1.5, alpha=0.7, label="commanded")
+    effort_ax.plot(t_lab, actual_voltage_lab, linestyle="--", linewidth=2, alpha=0.9, label="actual")
 effort_ax.legend(loc="best")
 
 desired_poles_state = {"values": sort_poles(DEFAULT_DESIRED_POLES)}
